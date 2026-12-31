@@ -152,7 +152,7 @@ All methods produce the same output format (scalar field + per-element isovalues
 | **Radial Basis Function (RBF)** | No | [SciPy](https://scipy.org/)                                      | `kernel`, `smoothing`, `epsilon`, `neighbors`, `anisotropy_scaling_z` (see [below](#radial-basis-function-rbf)) |
 | **Ordinary Kriging (OK)** | No | [PyKrige](https://geostat-framework.readthedocs.io/projects/pykrige/) | `variogram_model`, `range`, `nugget`, `anisotropy_scaling_y/z`, `neighbors` (see [below](#ordinary-kriging-ok)) |
 | **Universal Kriging (UK)** | No | [PyKrige](https://geostat-framework.readthedocs.io/projects/pykrige/) | Same as OK without `neighbors` (see [below](#universal-kriging-uk)) |
-| **Universal Co-Kriging (UCK)** | Yes | [GemPy](https://www.gempy.org/)                                  | None (see [below](#universal-co-kriging-uck)) |
+| **Universal Co-Kriging (UCK)** | Yes | [GemPy](https://www.gempy.org/)                                  | `surface_point_nugget`, `orientation_nugget` (see [below](#universal-co-kriging-uck)) |
 | **Finite Differences (FDI)** | Yes | [LoopStructural](https://loop3d.github.io/LoopStructural/)       | `nelements`, `regularisation`, `orientation_weight` (see [below](#finite-differences-fdi-and-piecewise-linear-pli)) |
 | **Piecewise Linear (PLI)** | Yes | [LoopStructural](https://loop3d.github.io/LoopStructural/)       | `nelements`, `regularisation`, `orientation_weight` (see [below](#finite-differences-fdi-and-piecewise-linear-pli)) |
 | **GeoINR** | Yes | [GeoINR](https://github.com/MichaelHillier/GeoINR) (custom)                               | `orientation_weight`, `hidden_dim`, `n_hidden_layers`, `epochs`, `lr`, `seed` (see [below](#geoinr)) |
@@ -228,7 +228,14 @@ The parameters are the same as for Ordinary Kriging, without `neighbors`, and th
 
 Universal Co-Kriging (implemented with GemPy) interpolates the scalar field from surface points and orientations together: the surface points of each formation define where its surface lies, the orientations define the dip direction of the layers. Only the direction of the orientation vectors matters; they are scaled to unit length before use. Because the orientations define which way is up, a group with a single formation works without the copied formation used by RBF and Kriging. After the interpolation, the scalar field is rescaled so that the formations get the values 1 … n like in the other methods (oldest = 1), following the order of the formations in the group. If GemPy's field puts a formation out of this order (it lies above a younger or below an older one at its surface points), the surfaces would cross and the formation would vanish from the model, so the computation stops with an error that names the formation. This usually means that the formation has too few points (for example in one fault domain) or points that contradict the order.
 
-UCK has no adjustable parameters: GemPy's default settings are used, which are derived from the model extent.
+GemPy's default kernel settings are used, which are derived from the model extent. Two nuggets can be set (`frame["GroupName"].configure_interpolation_params(surface_point_nugget=2e-5, orientation_nugget=0.01)`):
+
+| Parameter | Meaning | Default | Effect |
+|---|---|---|---|
+| `surface_point_nugget` | Allowed deviation of the surfaces from the surface points | 0 | 0 = surfaces pass exactly through every point. |
+| `orientation_nugget` | Allowed deviation of the layers from the orientations | 0 | 0 = every orientation is followed exactly. |
+
+Without nuggets GemPy must honour every data point exactly. With many points close together (for example dense seismic picks) or several orientations at the same place, that exact system cannot be solved reliably: the field becomes meaningless, and the computation stops because formations are out of order, or with "Singular matrix". Small nuggets make it solvable; GemPy's own defaults, `surface_point_nugget = 2e-5` and `orientation_nugget = 0.01`, are a good start. Larger values give smoother surfaces that no longer pass exactly through every point.
 
 **Minimum data.** In each group and fault domain:
 

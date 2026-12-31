@@ -618,17 +618,42 @@ def default_pli_params(ctx: "InterpolationContext") -> PLIParams:
 
 class UCKParams(BaseModel):
     """
-    Placeholder class for Universal Co-Kriging interpolation parameters.
+    Configuration parameters for Universal Co-Kriging (GemPy) interpolation.
 
-    Currently, Universal Co-Kriging does not require any parameters,
-    but this class is in place to support future configuration needs.
+    The nuggets let the surfaces deviate slightly from the data. With 0 (the default) the
+    surfaces pass exactly through every surface point and follow every orientation exactly.
+    With many points close together (e.g. dense seismic picks) or several orientations at the
+    same place, that exact system cannot be solved reliably: the field becomes meaningless and
+    the formations come out of order. A small nugget makes it solvable; GemPy's own defaults
+    are ``surface_point_nugget = 2e-5`` and ``orientation_nugget = 0.01``.
+
+    Attributes:
+        surface_point_nugget: Nugget of every surface point (GemPy's units, 0 = exact).
+        orientation_nugget: Nugget of every orientation (GemPy's units, 0 = exact).
     """
 
-    pass
+    surface_point_nugget: float = Field(
+        0.0,
+        ge=0.0,
+        description=(
+            "Allowed deviation of the surfaces from the surface points (0 = surfaces pass exactly "
+            "through every point). Use a small value such as 2e-5 (GemPy's default) when the "
+            "computation stops because formations are out of order with many, closely spaced points."
+        ),
+    )
+    orientation_nugget: float = Field(
+        0.0,
+        ge=0.0,
+        description=(
+            "Allowed deviation of the layers from the orientations (0 = followed exactly). Use a "
+            "small value such as 0.01 (GemPy's default) together with surface_point_nugget, e.g. "
+            "when several orientations lie at the same place."
+        ),
+    )
 
 
 def default_uck_params(ctx: "InterpolationContext") -> UCKParams:
-    # Placeholder default parameters for Universal Co-Kriging.
+    # Exact interpolation (no nuggets) by default.
     return UCKParams()
 
 

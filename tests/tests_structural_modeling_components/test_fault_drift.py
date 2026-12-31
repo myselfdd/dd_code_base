@@ -418,6 +418,26 @@ def test_uck_with_a_fault_drift_honours_points_and_orientations(grid, mode):
     np.testing.assert_allclose(direction, ori[["G_x", "G_y", "G_z"]].to_numpy(), atol=1e-3)
 
 
+def test_uck_with_a_fault_drift_evaluates_the_same_after_gempy_reorders_its_elements(grid):
+    """GemPy sorts a group's elements by its scalar values after every computation, so the next
+    computation lists its data rows in another order. The weights solved with the fault columns
+    must follow that order, or every evaluation after the first is wrong. Orientations pointing
+    down make GemPy's field increase towards the older formations, and GemPy reverses the order."""
+    elements, faults = make_inputs({"s1": 8, "s2": 8, "s3": 8}, normals=True, hw_normals=True)
+    ori = elements.orientations.copy()
+    ori[["G_x", "G_y", "G_z"]] *= -1.0
+    elements = InputData_StructuralElements(name=elements.name, mapping_object=elements.mapping_object,
+                                            surface_points=elements.surface_points, orientations=ori)
+    fitted = _uck_fit(grid, elements, faults, FaultOffsetMode.CONSTANT)
+    sp = elements.surface_points
+    xyz = sp[["X", "Y", "Z"]].to_numpy()
+    first = fitted.evaluate(xyz)
+    second = fitted.evaluate(xyz)
+    np.testing.assert_allclose(second, first, atol=1e-9)
+    for name in BASES:
+        np.testing.assert_allclose(second[sp["formation"].to_numpy() == name], fitted.scalar_values[name], atol=1e-6)
+
+
 @pytest.mark.parametrize("mode", DRIFT_MODES, ids=lambda m: m.value)
 def test_uck_models_a_data_poor_hanging_wall(grid, mode):
     """Two hanging-wall points and no hanging-wall orientations: strict UCK refuses this model."""

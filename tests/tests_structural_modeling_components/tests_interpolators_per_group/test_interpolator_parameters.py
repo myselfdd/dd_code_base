@@ -309,6 +309,18 @@ def test_default_uck_params_returns_instance():
     ctx = InterpolationContext(data_scale=(100.0, 100.0, 100.0), n_points=100, mean_nn_distance=2.0)
     uck = default_uck_params(ctx)
     assert isinstance(uck, UCKParams)
+    # exact interpolation by default
+    assert uck.surface_point_nugget == 0.0
+    assert uck.orientation_nugget == 0.0
+
+
+def test_uck_params_survive_a_json_round_trip_and_reject_negative_nuggets():
+    params = UCKParams(surface_point_nugget=2e-5, orientation_nugget=0.01)
+    assert UCKParams.model_validate_json(params.model_dump_json()) == params
+    with pytest.raises(ValueError):
+        UCKParams(surface_point_nugget=-1.0)
+    with pytest.raises(ValueError):
+        UCKParams(orientation_nugget=-1.0)
 
 
 def test_default_geo_inr_params_returns_instance_and_has_reasonable_ranges():

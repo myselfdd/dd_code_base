@@ -413,3 +413,56 @@ def test_octree_fit_labels_follow_the_stratigraphic_order():
     assert fitted.scalar_values == {"old": 1.0, "middle": 2.0, "young": 3.0}
     top, bottom = fitted.evaluate(np.array([[500.0, 400.0, 550.0], [500.0, 400.0, 50.0]]))
     assert top > 3.0 > 1.0 > bottom
+
+
+def _group_with_uck_params(params):
+    group = FakeGroup("G", ["young", "middle", "old"])
+    group.get_interpolation_params = lambda: params
+    return group
+
+
+def test_uck_nuggets_make_a_repeated_orientation_solvable():
+    """The same orientation twice at the same place gives two identical rows in GemPy's system: without
+    nuggets it cannot be solved; GemPy's default nuggets make it solvable, and the surfaces still lie on
+    their points."""
+    from core.structural_modeling_components.interpolator_functions.interpolator_parameters import UCKParams
+    from core.structural_modeling_components.interpolator_functions.universal_cokriging import (
+        fit_group_universal_cokriging,
+    )
+    surface_points, orientations = _layer_cake(1.0)
+    orientations = pd.concat([orientations, orientations], ignore_index=True)
+    args = dict(extent=(0, 1000, 0, 800, 0, 600), group_surface_points_df=surface_points,
+                group_orientations_points_df=orientations)
+
+    with pytest.raises(np.linalg.LinAlgError):
+        fit_group_universal_cokriging(group=_group_with_uck_params(UCKParams()), **args)
+
+    fitted = fit_group_universal_cokriging(
+        group=_group_with_uck_params(UCKParams(surface_point_nugget=2e-5, orientation_nugget=0.01)), **args)
+    assert fitted.scalar_values == {"old": 1.0, "middle": 2.0, "young": 3.0}
+    values = fitted.evaluate(surface_points[["X", "Y", "Z"]].to_numpy())
+    for name, label in fitted.scalar_values.items():
+        np.testing.assert_allclose(values[surface_points["formation"].to_numpy() == name], label, atol=1e-3)
+
+
+def test_uck_nuggets_reach_gempy(monkeypatch):
+    """The group's nuggets are set on every surface point and orientation of the GemPy model."""
+    from core.structural_modeling_components.interpolator_functions import universal_cokriging as uck
+    from core.structural_modeling_components.interpolator_functions.interpolator_parameters import UCKParams
+    built = {}
+    original = uck._build_gempy_model
+
+    def spy(*args, **kwargs):
+        built["model"] = original(*args, **kwargs)
+        return built["model"]
+
+    monkeypatch.setattr(uck, "_build_gempy_model", spy)
+    surface_points, orientations = _layer_cake(1.0)
+    uck.fit_group_universal_cokriging(
+        group=_group_with_uck_params(UCKParams(surface_point_nugget=3e-5, orientation_nugget=0.02)),
+        extent=(0, 1000, 0, 800, 0, 600), group_surface_points_df=surface_points,
+        group_orientations_points_df=orientations)
+
+    frame = built["model"].structural_frame
+    np.testing.assert_allclose(frame.surface_points_copy.data["nugget"], 3e-5)
+    np.testing.assert_allclose(frame.orientations_copy.data["nugget"], 0.02)

@@ -17,6 +17,7 @@ Notes
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import uuid
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeAlias
 
@@ -106,7 +107,7 @@ def interpolate_group_universal_cokriging(
     group_elem_names = [e.name for e in group.structural_elements]
     geo_model = _build_gempy_model(
         group.name, group_elem_names, grid.extent, grid.resolution,
-        group_surface_points_df, group_orientations_points_df,
+        group_surface_points_df, group_orientations_points_df, nuggets=_group_nuggets(group),
     )
 
     # ---- compute ----
@@ -217,14 +218,22 @@ class GemPyDriftFittedField(GemPyFittedField):
 
     @contextlib.contextmanager
     def _extended_solve(self) -> Iterator[None]:
-        """Replace GemPy's weight solve by the solve with fault columns while GemPy computes."""
+        """
+        Replace GemPy's weight solve by the solve with fault columns while GemPy computes.
+
+        The weights belong to the order of GemPy's data rows. GemPy sorts a group's elements by
+        their scalar values after every computation, so the next computation can list the rows in
+        another order; the system is then solved again for the new order.
+        """
         import gempy_engine.API.interp_single._interp_scalar_field as isf
         original = isf._solve_interpolation
 
         def solve(interp_input, kernel_options):
-            if self._solution is None:
+            rows = _gempy_rows_key(interp_input)
+            if self._solution is None or rows != getattr(self, "_solution_rows", None):
                 self._solution = _solve_gempy_system_with_fault_drift(
                     self._geo_model, interp_input, kernel_options, self.fault_drift)
+                self._solution_rows = rows
             sol = self._solution
             return np.r_[sol.scale * sol.w, sol.c_free]
 
@@ -233,6 +242,15 @@ class GemPyDriftFittedField(GemPyFittedField):
             yield
         finally:
             isf._solve_interpolation = original
+
+
+def _gempy_rows_key(interp_input: Any) -> bytes:
+    """Fingerprint of the data rows of GemPy's system (surface points and orientations, in GemPy's order)."""
+    digest = hashlib.sha1()
+    for rows in (interp_input.sp_internal.ref_surface_points, interp_input.sp_internal.rest_surface_points,
+                 interp_input.ori_internal.dip_positions_tiled, interp_input.ori_internal.gradients_tiled):
+        digest.update(np.ascontiguousarray(np.asarray(rows), dtype=np.float64).tobytes())
+    return digest.digest()
 
 
 def _solve_gempy_system_with_fault_drift(geo_model: Any, interp_input: Any, kernel_options: Any,
@@ -335,21 +353,22 @@ def fit_group_universal_cokriging(
         (interpolation across faults) a :class:`GemPyDriftFittedField`.
     """
     names = [e.name for e in group.structural_elements]
+    nuggets = _group_nuggets(group)
     if fault_drift is not None:
         spacing = 1.0
         if len(names) > 1:
             # units of GemPy's raw field: spacing of the surfaces in a fit without fault terms
             plain = _fit_gempy_series(group.name, names, extent, group_surface_points_df,
-                                      group_orientations_points_df, rescale=True)
+                                      group_orientations_points_df, rescale=True, nuggets=nuggets)
             raw = np.sort(np.asarray(list(plain._raw_scalar_values.values()), dtype=np.float64))
             spacing = float(np.median(np.diff(raw))) if np.all(np.diff(raw) > 0) else 1.0
         geo_model = _build_gempy_model(group.name, names, extent, (2, 2, 2),
-                                       group_surface_points_df, group_orientations_points_df)
+                                       group_surface_points_df, group_orientations_points_df, nuggets=nuggets)
         geo_model.interpolation_options.cache_model_name = f"wbgeo_fit_{uuid.uuid4().hex}"
         return GemPyDriftFittedField(geo_model, names, fault_drift, group_surface_points_df, spacing)
     return _fit_gempy_series(
         group.name, names, extent,
-        group_surface_points_df, group_orientations_points_df, rescale=True,
+        group_surface_points_df, group_orientations_points_df, rescale=True, nuggets=nuggets,
     )
 
 
@@ -399,10 +418,11 @@ def _fit_gempy_series(
     orientations_df: pd.DataFrame,
     *,
     rescale: bool,
+    nuggets: Tuple[float, float] = (0.0, 0.0),
 ) -> GemPyFittedField:
     """Build a single-series GemPy model over ``extent``, solve it once and wrap it for evaluation."""
     geo_model = _build_gempy_model(
-        series_name, element_names, extent, (2, 2, 2), surface_points_df, orientations_df
+        series_name, element_names, extent, (2, 2, 2), surface_points_df, orientations_df, nuggets=nuggets
     )
     # GemPy caches solved weights under "<cache_model_name>.<stack>" and checks a hash of
     # the input's repr (which numpy truncates for large arrays). A name of its own keeps
@@ -435,8 +455,13 @@ def _build_gempy_model(
     resolution: Sequence[int],
     group_surface_points_df: pd.DataFrame,
     group_orientations_points_df: pd.DataFrame,
+    nuggets: Tuple[float, float] = (0.0, 0.0),
 ) -> Any:
-    """Check the inputs and build the single-series GemPy model (shared by all entry points)."""
+    """
+    Check the inputs and build the single-series GemPy model (shared by all entry points).
+
+    ``nuggets``: (surface point nugget, orientation nugget), 0 = exact interpolation.
+    """
     # ---- validation ----
     if group_surface_points_df is None or group_surface_points_df.empty:
         raise ValueError(f"No surface points provided for group '{series_name}'")
@@ -469,7 +494,7 @@ def _build_gempy_model(
         y=group_surface_points_df["Y"].to_numpy(),
         z=group_surface_points_df["Z"].to_numpy(),
         names=group_surface_points_df["formation"].to_numpy(),
-        nugget=np.zeros(len(group_surface_points_df)),
+        nugget=np.full(len(group_surface_points_df), float(nuggets[0])),
         name_id_map=None,
     )
 
@@ -484,7 +509,7 @@ def _build_gempy_model(
         G_y=unit_gradients[:, 1],
         G_z=unit_gradients[:, 2],
         names=group_orientations_points_df["formation"].to_numpy(),
-        nugget=np.zeros(len(group_orientations_points_df)),
+        nugget=np.full(len(group_orientations_points_df), float(nuggets[1])),
         name_id_map=surface_data.name_id_map,
     )
 
@@ -508,6 +533,14 @@ def _build_gempy_model(
     gp.map_stack_to_surfaces(gempy_model=geo_model, mapping_object=series_to_surfaces)
 
     return geo_model
+
+
+def _group_nuggets(group: Any) -> Tuple[float, float]:
+    """(surface point nugget, orientation nugget) from the group's UCK parameters; (0, 0) without them."""
+    get_params = getattr(group, "get_interpolation_params", None)
+    params = get_params() if callable(get_params) else None
+    return (float(getattr(params, "surface_point_nugget", 0.0) or 0.0),
+            float(getattr(params, "orientation_nugget", 0.0) or 0.0))
 
 
 def _scalar_values_by_element(series_name: str, group_elem_names: List[str], raw_scalar_vals: Any) -> Dict[str, float]:
